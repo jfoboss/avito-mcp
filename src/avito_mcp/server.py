@@ -392,7 +392,7 @@ async def avito_search(
     if page > 1:
         params.append(f"p={page}")
     if SORTS.get(sort):
-        params.append(f"s={SORTS.get(sort)}")
+        params.append(f"s={SORTS[sort]}")
     if price_min is not None:
         params.append(f"pmin={price_min}")
     if price_max is not None:
