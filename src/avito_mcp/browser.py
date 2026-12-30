@@ -86,6 +86,7 @@ class AvitoBrowser:
         self._browser: Browser | None = None
         self._page: Page | None = None
         self._last_nav = 0.0
+        self._cooldown_until = 0.0
         self._last_use = time.monotonic()
         self._idle_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
@@ -205,6 +206,9 @@ class AvitoBrowser:
     # --- Navigation -----------------------------------------------------
 
     async def _throttle(self) -> None:
+        cooldown = self._cooldown_until - time.monotonic()
+        if cooldown > 0:
+            raise AvitoError(f"После антибот-проверки действует пауза {int(cooldown)} с. Не повторяйте запросы автоматически.")
         wait = self._last_nav + self.config.min_nav_interval + random.uniform(0, 1.5) - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
@@ -227,7 +231,13 @@ class AvitoBrowser:
             raise AvitoError(f"Страница не открылась: {exc}") from exc
         await self.settle(page)
         await self._wait_js_challenge(page)
+        if not host_allowed(page.url):
+            raise AvitoError(f"Переход привёл на неразрешённый сайт: {page.url}")
         return page
+
+    def challenge_resolved_by_user(self) -> None:
+        """Explicitly resume after avito_wait_for_user, never after an automatic retry."""
+        self._cooldown_until = 0.0
 
     async def _wait_js_challenge(self, page: Page, timeout_s: float = 20) -> None:
         """Ozon first shows an «Antibot Challenge Page» and WB a «...» / «Почти готово» stub that the browser
@@ -260,6 +270,7 @@ class AvitoBrowser:
             logged_in = await self._marketplace_logged_in(page, site)
         info = {"url": page.url, "title": title, "site": site, "blocked": blocked, "logged_in": logged_in}
         if blocked:
+            self._cooldown_until = max(self._cooldown_until, time.monotonic() + self.config.cooldown_seconds)
             info["action_needed"] = (
                 "Сайт показал проверку «вы не робот». Попросите пользователя пройти её в окне "
                 "Chrome (Avito MCP) и затем вызовите avito_wait_for_user. Сами проверку не проходите."
