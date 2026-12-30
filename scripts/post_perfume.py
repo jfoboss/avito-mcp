@@ -40,7 +40,7 @@ async def main(item, publish):
             await call(s, "avito_click", {"ref": ref(L, lambda l: "#type_of_trade" in l and "combobox" in l)})
             L = await snap(s)
             await call(s, "avito_click", {"ref": ref(L, lambda l: "'Продаю своё'" in l)})
-            await call(s, "avito_upload", {"paths": [item["photo"]]})
+            await call(s, "avito_upload", {"paths": [item["photo"]], "confirm": True})
             L = await snap(s)
             await call(s, "avito_click", {"ref": ref(L, lambda l: "#gruppa_aromata" in l and "combobox" in l)})
             L = await snap(s)
