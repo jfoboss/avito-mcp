@@ -20,8 +20,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ermizin/avito-mcp"
-Issues = "https://github.com/ermizin/avito-mcp/issues"
+Homepage = "https://github.com/jfoboss/avito-mcp"
+Issues = "https://github.com/jfoboss/avito-mcp/issues"
 
 [project.scripts]
 avito-mcp = "avito_mcp.server:main"

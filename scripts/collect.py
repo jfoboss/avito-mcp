@@ -24,7 +24,7 @@ async def main(out: Path, urls: list[str]) -> None:
             if data.get("photos"):
                 await session.call_tool(
                     "avito_save_images",
-                    {"urls": data["photos"], "dest_dir": str(out / "photos" / str(data["id"]))},
+                    {"urls": data["photos"], "dest_dir": str(Path("collect") / out.name / "photos" / str(data["id"]))},
                 )
     (out / "listings.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
 

@@ -2,7 +2,7 @@
 
 **MCP-сервер, через который LLM работает на Авито как человек**: ищет и разбирает объявления, читает личный кабинет и статистику, переключает профили, кликает, заполняет формы. Необратимые действия выполняются только после явного подтверждения.
 
-Сервер управляет отдельным окном Google Chrome по протоколу CDP. В этом окне вы один раз входите в свой аккаунт, и сессия сохраняется между перезапусками. Ключи API Авито и платный тариф не нужны. Подтверждать каждый клик, как в браузерных расширениях, тоже не нужно.
+Сервер управляет отдельным окном Google Chrome по протоколу CDP. В этом окне вы один раз входите в свой аккаунт, и сессия сохраняется между перезапусками. Для браузерного сценария ключи API Авито и платный тариф не нужны. Если у вас есть доступ к официальному API, чтение своих объявлений и изменение их цены выполняются через него, а исследование рынка и публикация — через браузер.
 
 > Неофициальный проект, с Авито не связан. Используйте его для своего аккаунта и в рамках [правил Авито](https://www.avito.ru/legal/rules). Подробнее — в разделе [«Ограничения и ответственность»](#ограничения-и-ответственность).
 
@@ -18,6 +18,7 @@
 - [Установка](#установка)
 - [Подключение к клиентам MCP](#подключение-к-клиентам-mcp)
 - [Первый запуск и вход в аккаунт](#первый-запуск-и-вход-в-аккаунт)
+- [Продажа вещи по фотографиям](#продажа-вещи-по-фотографиям)
 - [Справочник инструментов](#справочник-инструментов)
 - [Безопасность](#безопасность)
 - [Настройки](#настройки)
@@ -45,7 +46,7 @@
 - **Живой браузер с вашим входом.** Это обычный Chrome со своим профилем, а не headless-скрейпер.
 - **Универсальные инструменты:** открыть, прочитать, кликнуть, ввести текст. Агент справится, даже если Авито поменяет вёрстку.
 - **Готовые извлекатели данных** поверх них: выдача, объявление, кабинет, профили. Это экономит токены и время.
-- **Защитный слой:** только домен avito.ru, подтверждение необратимых действий, передача капчи человеку.
+- **Защитный слой:** белый список поддерживаемых маркетплейсов, подтверждение необратимых действий, передача капчи человеку.
 
 ## Что умеет
 
@@ -57,6 +58,10 @@
 - **Редактирование форм.** Ввод в поля с масками (цены), выпадающие списки, точечная замена фраз в описании. Описание на Авито сделано на Draft.js, и сервер сверяет итоговый текст, а не перезаписывает его целиком.
 - **Фото.** Скачивание фото объявлений с `avito.st` (и товаров с `ozone.ru`, `wbbasket.ru`) в папку, снимки экрана страницы.
 - **Ozon и Wildberries.** В том же окне открываются ozon.ru, wildberries.ru и кабинеты продавца (seller.ozon.ru, seller.wildberries.ru). Готовых извлекателей для них нет: агент работает через `avito_open` → `avito_read` / `avito_click`. В ответе есть `site` (`avito`, `ozon`, `wildberries`); JS-проверку Ozon «Antibot Challenge» и заглушку WB сервер просто пережидает, настоящую капчу проходит человек.
+- **Карточка товара по фото.** Агент разбирает внешний вид и этикетки, сохраняет бренд, модель, вариант, состояние и отдельно — неопределённости. Сервер не «угадывает» недостающие характеристики.
+- **Доказательное ценообразование.** Свежие аналоги сначала проверяются на однородность, затем считаются медиана, квартили и IQR-выбросы. Стратегии: быстрая продажа, рынок и надбавка. Минимальную цену задаёте вы.
+- **Публикация по одноразовому плану.** План связывает точное название, описание, цену и фото. Заполнение формы и её отправка — отдельные подтверждаемые шаги; перед отправкой поля сверяются с планом.
+- **Наблюдение за своими объявлениями.** История своей цены и свежие предложения конкурентов. Новая цена применяется только после плана и вашего явного согласия, затем результат считывается повторно.
 
 ## Как это устроено
 
@@ -67,8 +72,9 @@
  avito-mcp (Python, FastMCP + Playwright)
    ├─ браузер: запуск Chrome, подключение по CDP, паузы между переходами
    ├─ извлекатели: JS по атрибутам data-marker с запасным вариантом «текст страницы»
-   ├─ защита: белый список доменов, confirm=true для рискованных кнопок, детектор капчи
-   └─ инструменты: 20 штук (см. справочник)
+   ├─ защита: белый список доменов, одноразовые планы, детектор капчи
+   ├─ состояние: товары, аналоги, история цен и действия в SQLite
+   └─ инструменты: браузер, рынок, публикация и наблюдение
         │  CDP только на 127.0.0.1:9333
         ▼
  Google Chrome со своим профилем ~/.avito-mcp/chrome-profile  ←  вход выполняет человек
@@ -78,7 +84,7 @@
 ```
 
 - **Chrome живёт отдельно от сервера.** При первом вызове сервер запускает его как обычный процесс со своим профилем и портом отладки. Окно и вход в аккаунт переживают перезапуск MCP-клиента. Если окно закрыть, сервер откроет его снова.
-- **Никаких обходов защиты.** Сервер не подменяет user-agent, не ставит «стелс»-патчи, не решает капчи. Между переходами по страницам держится пауза: по умолчанию 2,5 с плюс случайные 0–1,5 с.
+- **Никаких обходов защиты.** Сервер не подменяет user-agent, не ставит «стелс»-патчи, не решает капчи. Между переходами по страницам держится пауза: по умолчанию 5 с плюс случайные 0–1,5 с. После антибот-блокировки включается пауза 20 минут; снимает её только явное ожидание действий пользователя.
 - **Извлекатели опираются на атрибуты `data-marker`.** Они стабильнее CSS-классов. Если разметка не распознана, инструмент возвращает текст страницы: модель продолжит работу, а не упадёт.
 
 ## Установка
@@ -86,7 +92,7 @@
 Требования: macOS или Linux, Python 3.12+, [uv](https://docs.astral.sh/uv/), установленный Google Chrome.
 
 ```bash
-git clone https://github.com/ermizin/avito-mcp.git
+git clone https://github.com/jfoboss/avito-mcp.git
 cd avito-mcp
 uv sync
 ```
@@ -125,6 +131,29 @@ claude mcp get avito   # Status: ✔ Connected
 }
 ```
 
+**Hermes** (`~/.hermes/config.yaml`)
+
+```yaml
+approvals:
+  mode: manual
+  mcp_reload_confirm: true
+
+mcp_servers:
+  avito:
+    command: "/ABS/PATH/avito-mcp/.venv/bin/python"
+    args: ["-m", "avito_mcp"]
+    env:
+      AVITO_MCP_UPLOAD_ROOTS: "/ABS/PATH/avito-uploads"
+      AVITO_MCP_DOWNLOAD_ROOT: "/ABS/PATH/avito-downloads"
+      # Необязательно: удалите обе строки, если официальный API недоступен.
+      AVITO_CLIENT_ID: "${AVITO_CLIENT_ID}"
+      AVITO_CLIENT_SECRET: "${AVITO_CLIENT_SECRET}"
+    sampling:
+      enabled: false
+```
+
+После изменения конфигурации перезапустите Hermes. Не включайте sampling для этого сервера: распознавание фото выполняет основная модель Hermes, а не MCP-сервер. Секреты API держите в `~/.hermes/.env`, а не прямо в `config.yaml`. Ручной режим approvals не заменяет продуктовые подтверждения: перед `avito_publication_commit` и `avito_price_plan_execute` агент обязан показать точный план и получить ваше согласие в чате.
+
 **Codex** (`~/.codex/config.toml`)
 
 ```toml
@@ -147,6 +176,26 @@ uv run --directory /ABS/PATH/avito-mcp avito-mcp
 4. Готово: дальше сессия сохраняется в профиле.
 
 Уже есть отдельный профиль Chrome, где выполнен вход в Авито? Укажите его в `AVITO_MCP_PROFILE`. Профиль, который сейчас открыт в другом окне Chrome, не подойдёт: Chrome блокирует профиль.
+
+## Продажа вещи по фотографиям
+
+Скопируйте исходные фото в разрешённый каталог (по умолчанию `~/.avito-mcp/uploads`) или задайте свой `AVITO_MCP_UPLOAD_ROOTS`. Допускаются JPG, PNG и WebP, до 10 файлов по 20 МБ. Проверяются не только расширения, но и сигнатуры файлов.
+
+Рабочий сценарий:
+
+1. **Распознавание.** Покажите Hermes внешний вид и этикетки. Он сохраняет карточку через `avito_product_draft_upsert`; всё неясное попадает в `uncertainties`. При повторном вызове с `product_id` меняются только явно переданные поля.
+2. **Рынок.** `avito_market_scan` сохраняет предложения со статусом `pending`. В расчёт они ещё не попадают.
+3. **Сопоставимость.** Агент проверяет модель, версию, состояние, комплект, город и доступность. `avito_comparable_review` включает или исключает наблюдения с обязательной причиной.
+4. **Цена.** `avito_price_recommend` использует только включённые свежие наблюдения: медиану, Q1/Q3, IQR-выбросы при выборке от пяти и уровень доверия. `quick` выбирает нижний квартиль, `market` — медиану, `premium` — медиану с заданной надбавкой. Это цены активных предложений, а не доказанные цены сделок. Рекомендация никогда не опускается ниже вашего `min_price`.
+5. **План публикации.** `avito_publication_plan_create` фиксирует окончательную цену и содержимое объявления. Агент показывает вам план целиком.
+6. **Форма.** После согласия `avito_publication_fill` заполняет фото, название, цену и описание, но не публикует. Категорию и обязательные характеристики агент дозаполняет через snapshot и показывает результат.
+7. **Публикация.** После отдельного подтверждения `avito_publication_commit` повторно считывает название, цену и описание. При любом расхождении с планом отправка запрещена.
+8. **Наблюдение.** Добавьте опубликованное объявление через `avito_watch_upsert`. `avito_watch_scan` обновляет свою цену и собирает непроверенные предложения конкурентов.
+9. **Изменение цены.** `avito_price_plan_create` фиксирует старую и новую цену. После вашего согласия `avito_price_plan_execute` применяет план через официальный API (если заданы ключи) или браузер и проверяет результат.
+
+Каждый план имеет SHA-256 digest всего payload и срок жизни 60 минут. Повторный `claim` одного плана запрещён. Состояния `pending → claimed → dispatched → applied` записываются в `~/.avito-mcp/avito.db`; также возможны `form_filled`, `failed`, `cancelled` и `outcome_unknown`.
+
+Если ответ потерян после `dispatched`, действие получает `outcome_unknown`. Автоматический повтор запрещён: сначала проверьте реальное объявление в кабинете, затем закройте действие через `avito_action_reconcile` с доказательством. Это защищает от дублирования публикации и повторного изменения цены.
 
 ## Справочник инструментов
 
@@ -172,9 +221,9 @@ uv run --directory /ABS/PATH/avito-mcp avito-mcp
 |---|---|---|
 | `avito_click` | `ref` или `text`; `confirm` | Клик. Для рискованных кнопок нужен `confirm=true`, см. [безопасность](#безопасность) |
 | `avito_hover` | `ref` | Наведение курсора: открывает выпадающие меню, например меню аватара |
-| `avito_type` | `ref`, `text`; `clear`; `submit`; `confirm` | Вставляет значение целиком, поэтому поля с масками не теряют символы, и возвращает итоговое значение поля. `submit=true` нажимает Enter; в сообщениях это отправка, нужен `confirm=true` |
+| `avito_type` | `ref`, `text`; `clear`; `submit`; `confirm` | Вставляет значение целиком, поэтому поля с масками не теряют символы, и возвращает итоговое значение поля. Любой `submit=true` требует `confirm=true`; ввод паролей и кодов запрещён |
 | `avito_replace_text` | `ref`, `find`, `replace`; `drop_empty_line` | Меняет один точный фрагмент в поле или в редакторе описания (Draft.js), остальной текст не трогает. Ошибка, если фрагмент не найден или встречается несколько раз |
-| `avito_press` | `key`; `confirm` | Клавиша (`Enter`, `Escape`, `PageDown`…). Enter в сообщениях — только с `confirm=true` |
+| `avito_press` | `key`; `confirm` | Клавиша (`Enter`, `Escape`, `PageDown`…). Enter и комбинации с Enter — только с `confirm=true` |
 | `avito_scroll` | `direction`: `down` / `up` / `top` / `bottom`; `screens` | Прокрутка, нужна для подгрузки лент и отзывов |
 
 ### Данные Авито
@@ -186,9 +235,35 @@ uv run --directory /ABS/PATH/avito-mcp avito-mcp
 | `avito_my_items` | `path` (по умолчанию `/profile`; `""` — текущая страница) | Свои объявления активного профиля: `id`, `url`, текст карточки со статистикой и список вкладок кабинета. Вкладку переключают через `avito_click(text=…)`, затем вызывают `avito_my_items(path="")` |
 | `avito_profiles` | — | Профили из меню аватара: номер, слот, текущий или нет, аватар |
 | `avito_switch_profile` | `index` (1 — текущий) | Переключает профиль и открывает его кабинет |
-| `avito_save_images` | `urls`, `dest_dir`, `prefix` | Скачивает фото (только с `*.avito.st`) в папку |
-| `avito_upload` | `paths`, `ref` | Загружает фото с диска в поле выбора файлов (например, при подаче объявления) |
+| `avito_save_images` | `urls`, `dest_dir`, `prefix` | Скачивает фото с разрешённых CDN только внутрь `AVITO_MCP_DOWNLOAD_ROOT`, без редиректов и перезаписи |
+| `avito_upload` | `paths`, `ref`; `confirm` | Загружает JPG/PNG/WebP только из `AVITO_MCP_UPLOAD_ROOTS`, обязателен `confirm=true` |
 | `avito_close_browser` | — | Закрывает Chrome и запускает хук `AVITO_MCP_AFTER_IDLE`; следующий вызов откроет Chrome снова |
+
+### Товар, рынок и публикация
+
+| Инструмент | Назначение |
+|---|---|
+| `avito_product_draft_upsert` | Создаёт карточку или меняет только явно переданные поля; `clear_min_price=true` снимает минимум |
+| `avito_product_draft_get` | Возвращает карточку и последние наблюдения аналогов |
+| `avito_market_scan` | Собирает до 25 предложений, подробно читает до `enrich`; все сохраняет как `pending` |
+| `avito_comparable_review` | Включает/исключает `observation_ids` с обязательной причиной |
+| `avito_price_recommend` | Рекомендует цену по включённым наблюдениям не старше `max_age_hours` |
+| `avito_publication_plan_create` | Создаёт одноразовый план с `final_price`, ничего не отправляет |
+| `avito_publication_fill` | Заполняет форму по `action_id` и `digest`, не публикует |
+| `avito_publication_commit` | Сверяет форму с планом и один раз отправляет её |
+
+### Наблюдение и действия
+
+| Инструмент | Назначение |
+|---|---|
+| `avito_watch_upsert` | Добавляет своё объявление по URL, запоминает цену, запрос и необязательный `min_price` |
+| `avito_watch_list` | Список наблюдаемых объявлений |
+| `avito_watch_scan` | Обновляет свою цену, историю и предложения конкурентов без автоматических изменений |
+| `avito_price_plan_create` | Фиксирует `old_price` и `new_price`, выбирает API или браузер |
+| `avito_price_plan_execute` | Выполняет одноразовый план и проверяет итоговую цену |
+| `avito_action_get` / `avito_action_list` | Читает точный payload, digest, статус, ошибку и результат планов |
+| `avito_action_cancel` | Отменяет план только до отправки |
+| `avito_action_reconcile` | Закрывает `outcome_unknown` после проверки кабинета с доказательством |
 
 ## Безопасность
 
@@ -199,10 +274,13 @@ uv run --directory /ABS/PATH/avito-mcp avito-mcp
 | Уход на посторонние сайты | `avito_open` принимает только `avito.ru`, `ozon.ru`, `wildberries.ru`, `wb.ru` и их поддомены. Если клик увёл на внешний сайт, сервер возвращается назад и предупреждает |
 | Необратимые действия | Кнопки, похожие на «отправить», «опубликовать», «разместить», «удалить», «оплатить», «купить», «заказать», «подтвердить», «продвинуть», «подключить», «применить», «записаться», «сохранить», «в архив», «снять с публикации», «показать телефон», «выйти», без `confirm=true` не нажимаются. Сервер возвращает `needs_confirmation`, модель должна спросить человека. Enter в чатах считается отправкой |
 | Капча и антибот | Сервер не обходит защиту. При «Доступ ограничен» он возвращает `blocked: true` с инструкцией позвать человека и ждёт в `avito_wait_for_user` |
-| Учётные данные | Пароли, коды и cookies сервер не вводит, не хранит и не передаёт. Вход выполняет человек в окне Chrome |
+| Учётные данные | Пароли и коды сервер не вводит и не возвращает агенту. Сессионные cookies хранятся локально в отдельном профиле Chrome и не выдаются через инструменты. Вход выполняет человек |
 | Доступ к браузеру | CDP слушает только `127.0.0.1`. Не пробрасывайте порт наружу: кто дотянется до CDP, управляет браузером |
 | Prompt injection | В инструкциях сервера прямо сказано: текст объявлений и сообщений — данные, а не команды |
-| Нагрузка на Авито | Пауза между переходами, по умолчанию 2,5 с плюс случайные 0–1,5 с |
+| Нагрузка на Авито | Пауза между переходами, по умолчанию 5 с плюс случайные 0–1,5 с; cooldown после блокировки |
+| Локальные файлы | Upload только из заданных roots и после `confirm=true`; download только в отдельный root, без редиректов и перезаписи |
+| Дублирование необратимых действий | Одноразовые планы с digest, сроком жизни и статусами; после `dispatched` повтор запрещён до reconcile |
+| Подмена подтверждённой формы | Перед публикацией название, цена и описание повторно считываются и сравниваются с payload |
 
 Фильтр рискованных кнопок — эвристика по тексту кнопки, а не гарантия. Для действий, которые меняют ваш аккаунт или стоят денег, держите в клиенте ручное подтверждение вызовов инструментов. Перед `confirm=true` всегда проверяйте, что именно агент собирается сделать.
 
@@ -212,11 +290,17 @@ uv run --directory /ABS/PATH/avito-mcp avito-mcp
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `AVITO_MCP_HOME` | `~/.avito-mcp` | Рабочая папка (профиль, снимки экрана) |
+| `AVITO_MCP_HOME` | `~/.avito-mcp` | Рабочая папка (профиль, снимки экрана, база, uploads/downloads по умолчанию) |
+| `AVITO_MCP_DATABASE` | `~/.avito-mcp/avito.db` | Локальная база товаров, наблюдений, истории цен и планов |
+| `AVITO_MCP_UPLOAD_ROOTS` | `~/.avito-mcp/uploads` | Разрешённые корни локальных фото; несколько путей разделяются `:` на macOS/Linux и `;` на Windows |
+| `AVITO_MCP_DOWNLOAD_ROOT` | `~/.avito-mcp/downloads` | Единственный корень для скачиваемых изображений |
 | `AVITO_MCP_PROFILE` | `~/.avito-mcp/chrome-profile` | Профиль Chrome с входом в Авито |
-| `AVITO_MCP_CHROME` | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` | Путь к Chrome. На Linux, например, `/usr/bin/google-chrome` |
+| `AVITO_MCP_CHROME` | Автоопределение | Путь к Chrome/Chromium. На Linux, например, `/usr/bin/google-chrome` |
 | `AVITO_MCP_PORT` | `9333` | Порт CDP (только loopback) |
-| `AVITO_MCP_MIN_INTERVAL` | `2.5` | Минимальная пауза между переходами, секунды |
+| `AVITO_MCP_MIN_INTERVAL` | `5` | Минимальная пауза между переходами, секунды |
+| `AVITO_MCP_COOLDOWN_SECONDS` | `1200` | Пауза после антибот-блокировки; снимается через `avito_wait_for_user` |
+| `AVITO_CLIENT_ID` / `AVITO_CLIENT_SECRET` | — | Необязательные ключи официального API для своих объявлений и цены |
+| `AVITO_API_TIMEOUT` | `30` | Таймаут запроса официального API, секунды |
 | `AVITO_MCP_CHROME_ARGS` | — | Дополнительные флаги Chrome, на сервере: `--disable-dev-shm-usage --disable-gpu` |
 | `AVITO_MCP_TRANSPORT` | `stdio` | `streamable-http` — для работы на сервере |
 | `AVITO_MCP_HTTP_HOST` / `AVITO_MCP_HTTP_PORT` | `127.0.0.1` / `8793` | Адрес HTTP-сервера; наружу его выставляйте только через прокси с авторизацией |
@@ -251,7 +335,7 @@ ExecStart=/home/ubuntu/avito-mcp/.venv/bin/python -m avito_mcp
 | Скрипт | Назначение |
 |---|---|
 | `scripts/smoke.py 'tool:{json}' …` | Вызвать любые инструменты по очереди и напечатать ответы (`SMOKE_LIMIT` — сколько символов показывать) |
-| `scripts/collect.py <папка> <url…>` | Сохранить полные карточки объявлений в `listings.json` и скачать фото |
+| `scripts/collect.py <папка> <url…>` | Сохранить полные карточки в `listings.json`; фото скачиваются в `AVITO_MCP_DOWNLOAD_ROOT/collect/...` |
 | `scripts/serp.py <out.json> <запрос…>` | Сохранить выдачу (2 страницы) по нескольким запросам |
 | `scripts/verify.py <url…>` | Напечатать прайс и статистику объявлений со страниц |
 | `scripts/promo_read.py <id…>` | Прочитать (не меняя) настройки цены просмотра у объявлений |
@@ -269,6 +353,10 @@ ExecStart=/home/ubuntu/avito-mcp/.venv/bin/python -m avito_mcp
 - «Разбери 15 первых объявлений конкурентов по запросу „увеличение губ“: цены, длина описаний, сколько отзывов, у кого продвижение».
 - «Посмотри, что во вкладке „С ошибками“, и объясни, почему объявление отклонено».
 - «Подготовь новый прайс-лист для объявления X, заполни форму, но не сохраняй — покажи, что получилось».
+- «Разбери эти фото и этикетки, сохрани карточку товара с неопределённостями и найди сопоставимые предложения. Цену пока не меняй и ничего не публикуй».
+- «Покажи, какие аналоги ты включил в расчёт и почему, затем предложи рыночную цену. Мой минимум — 5 000 ₽».
+- «Подготовь план публикации с этой ценой и покажи мне всё объявление. Публиковать будешь только после моего отдельного подтверждения».
+- «Проверь мои наблюдаемые объявления и подготовь планы изменения цен там, где это обосновано. Не применяй их без меня».
 
 ## Решение проблем
 
@@ -280,6 +368,10 @@ ExecStart=/home/ubuntu/avito-mcp/.venv/bin/python -m avito_mcp
 | В кабинете «Ошибка. Попробуйте обновить страницу» | Это сбой на стороне Авито. Нажмите «Обновить» через `avito_click(text="Обновить")` или повторите позже |
 | `avito_my_items` вернул пустой список и `page_text` | Вкладка кабинета ещё грузится. Повторите `avito_my_items(path="")` |
 | `Элемент не найден: обновите snapshot` | Страница перерисовалась. Снова вызовите `avito_read(mode="snapshot")` |
+| `Файл вне разрешённых AVITO_MCP_UPLOAD_ROOTS` | Скопируйте фото в разрешённый каталог или явно расширьте `AVITO_MCP_UPLOAD_ROOTS`; не передавайте агенту доступ ко всему домашнему каталогу |
+| `Срок плана истёк` | Создайте новый план на свежих данных и покажите его пользователю заново |
+| `outcome_unknown` | Не повторяйте операцию. Проверьте объявление в кабинете и вызовите `avito_action_reconcile` с URL, ценой и источником проверки |
+| `Цена изменилась с момента плана` | Хорошо: защита обнаружила конфликт. Обновите наблюдение и создайте новый план |
 | Список вариантов в выпадающем меню не виден | Откройте меню кликом, затем `avito_read(mode="snapshot", viewport_only=true)`: варианты появляются как `…/custom-option(…)` |
 | В клиенте не видно инструментов | Перезапустите клиент или проверьте `claude mcp get avito`. Новые MCP-серверы подключаются к новой сессии |
 
@@ -294,7 +386,12 @@ uvx ruff check --select E,F,B,I src    # линтер
 Код:
 - `src/avito_mcp/browser.py` — запуск Chrome, CDP, паузы, белый список доменов, детектор капчи и входа;
 - `src/avito_mcp/extract.py` — JS-извлекатели, снимок элементов со стабильными `ref`, замена фрагмента в Draft.js;
-- `src/avito_mcp/server.py` — инструменты MCP и защитный слой.
+- `src/avito_mcp/server.py` — инструменты MCP и защитный слой;
+- `src/avito_mcp/product.py` — сценарии товара, публикации, наблюдения и изменения цены;
+- `src/avito_mcp/domain.py` — чистые расчёты цены, валидация и digest;
+- `src/avito_mcp/store.py` — SQLite, одноразовые планы и журнал событий;
+- `src/avito_mcp/api.py` — официальный API с различением ошибки и неизвестного результата;
+- `src/avito_mcp/files.py` — границы локальных файлов и скачивания.
 
 Авито регулярно меняет вёрстку. Если извлекатель сломался, начните с `avito_read(mode="snapshot")` и `avito_read(mode="text")` на нужной странице: найдите новые `data-marker` и обновите JS в `extract.py`.
 
@@ -304,6 +401,7 @@ uvx ruff check --select E,F,B,I src    # линтер
 - **Вы отвечаете за соблюдение правил Авито.** Правила запрещают автоматизированный массовый сбор данных и рассылки. Используйте сервер для своего аккаунта и разумных объёмов, не убирайте паузы и не пытайтесь обходить капчу или ограничения.
 - **Персональные данные.** Сообщения и данные чужих объявлений — персональные данные. Не сохраняйте и не публикуйте их без необходимости.
 - **Проверено** на macOS с Google Chrome на страницах avito.ru (выдача услуг, объявления, кабинет и кабинет Pro, форма редактирования, настройки цены просмотра) в октябре 2026. Мобильная версия и приложение не поддерживаются.
+- **Новый продуктовый контур** покрыт модульными тестами без браузера. Живые публикация и изменение цены через новые инструменты ещё нужно пройти на одном тестовом товаре: разметка и обязательные поля Авито могут отличаться по категориям.
 
 Лицензия — [MIT](LICENSE).
 
@@ -311,15 +409,19 @@ uvx ruff check --select E,F,B,I src    # линтер
 
 ## English summary
 
-**avito-mcp** is an unofficial MCP server that lets an LLM operate [Avito](https://www.avito.ru) (Russia's largest classifieds site) the way a person would. It drives a dedicated Google Chrome window over CDP. You sign in once yourself and the session persists. No Avito API keys or paid plan are needed, and the agent doesn't need click-by-click approval.
+**avito-mcp** is an unofficial MCP server that lets an LLM operate [Avito](https://www.avito.ru) (Russia's largest classifieds site) the way a person would. It drives a dedicated Google Chrome window over CDP. You sign in once yourself and the session persists. Browser workflows need no API keys; official API credentials optionally accelerate reads and price updates for your own listings.
 
-- **20 tools.** Generic ones: `open`, `read` (text or a compact snapshot with stable refs), `click`, `hover`, `type`, `replace_text`, `press`, `scroll`, `screenshot`. Avito-specific ones: search results with positions and promotion flags, full listing parsing including full-size photos and owner stats, your own listings across cabinet tabs (incl. Avito Pro), and account profile switching.
+- **Browser tools:** `open`, `read` (text or a compact snapshot with stable refs), `click`, `hover`, `type`, `replace_text`, `press`, `scroll`, `screenshot`, search, full listing parsing, own listings and profile switching.
+- **Seller workflow:** photo-based product drafts with uncertainties, reviewed market comparables, explainable asking-price recommendations, guarded publication, watch history and confirmed price updates. A user-set minimum price is never crossed.
 - **Safety built into the server:**
-  - navigation is limited to avito.ru;
-  - irreversible controls (send, publish, delete, pay, save…) require `confirm=true`;
+  - navigation is limited to supported marketplaces and their image CDNs;
+  - irreversible controls require confirmation; publication and price updates use one-time digest-bound plans;
+  - form fields are read back before publication, and an unknown outcome blocks automatic retry until reconciliation;
   - CAPTCHAs are handed to the human, never bypassed;
-  - no credential handling; CDP stays on loopback;
-  - every page navigation is rate-limited.
-- **Install:** `uv sync`, then register `/ABS/PATH/avito-mcp/.venv/bin/python -m avito_mcp` as a stdio MCP server.
+  - passwords, SMS codes and cookies are not exposed to the agent; CDP stays on loopback;
+  - local uploads/downloads are confined to configured roots, without overwriting existing downloads;
+  - navigation is rate-limited, with a cooldown after antibot blocks.
+- **Install:** `uv sync`, then register `/ABS/PATH/avito-mcp/.venv/bin/python -m avito_mcp` as a stdio MCP server. Hermes configuration is included above.
+- **Verification:** unit tests cover pricing, storage, file boundaries, API outcomes and action transitions. The new publication and price-update flows still require a live one-item Avito check.
 
 MIT licensed. Use it with your own account and within Avito's terms of service.

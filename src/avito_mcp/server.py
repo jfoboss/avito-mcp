@@ -6,7 +6,6 @@ import asyncio
 import os
 import re
 import time
-import urllib.request
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -14,14 +13,28 @@ from urllib.parse import quote
 from mcp.server.fastmcp import FastMCP, Image
 
 from avito_mcp import extract
-from avito_mcp.browser import IMAGE_HOSTS, IMAGE_REFERERS, AvitoBrowser, AvitoError, host_allowed
+from avito_mcp.api import AvitoApi
+from avito_mcp.browser import AvitoBrowser, AvitoError, host_allowed
 from avito_mcp.config import load_config
+from avito_mcp.domain import sensitive_input
+from avito_mcp.files import download_destination, download_image, validate_images
+from avito_mcp.product import register_product_tools
+from avito_mcp.store import Store
 
 INSTRUCTIONS = """\
 Инструменты работают в отдельном окне Chrome, где пользователь вошёл в свой аккаунт Авито.
 
 Как работать:
 - Готовые инструменты: avito_search (выдача), avito_listing (объявление), avito_my_items (свои объявления).
+- Продажа вещи по фото: сначала самостоятельно разберите изображения пользователя, отделите факты от
+  неопределённостей и сохраните через avito_product_draft_upsert. Затем avito_market_scan →
+  avito_comparable_review → avito_price_recommend. Не включайте разные модели, состояния и комплекты в одну медиану.
+- Публикация: avito_publication_plan_create → показать весь план пользователю → avito_publication_fill →
+  проверить категорийные поля → avito_publication_commit. До commit форма не публикуется.
+- Актуальность цен: avito_watch_upsert → avito_watch_scan → avito_price_plan_create →
+  показать старую/новую цену и обоснование → avito_price_plan_execute только после явного согласия пользователя.
+- Любой outcome_unknown сначала проверяется в кабинете и закрывается через avito_action_reconcile.
+  Автоматический повтор dispatched-операции запрещён: она могла уже выполниться.
 - Любая другая страница: avito_open → avito_read (mode="text" — прочитать, mode="snapshot" — получить
   ссылки ref на кнопки и поля) → avito_click / avito_type / avito_press.
 - Полезные адреса: /profile (свои объявления), /profile/messenger (сообщения), /favorites (избранное).
@@ -52,6 +65,8 @@ SORTS = {"default": None, "date": "104", "price_asc": "1", "price_desc": "2"}
 config = load_config()
 browser = AvitoBrowser(config)
 mcp = FastMCP("avito", instructions=INSTRUCTIONS)
+store = Store(config.database_path)
+api = AvitoApi(config)
 
 
 def _confirmation_needed(label: str) -> dict:
@@ -95,6 +110,16 @@ async def _label(locator) -> str:
         )
     except Exception:
         return ""
+
+
+async def _assert_not_sensitive(locator) -> None:
+    attributes = await locator.evaluate(
+        "e => ({type:e.type,name:e.name,id:e.id,autocomplete:e.autocomplete,"
+        "dataMarker:e.getAttribute('data-marker')})"
+    )
+    attributes["data-marker"] = attributes.pop("dataMarker", None)
+    if sensitive_input(attributes):
+        raise AvitoError("Ввод или чтение паролей, кодов и токенов через MCP запрещены")
 
 
 async def _after_action(page) -> dict:
@@ -179,6 +204,7 @@ async def avito_click(ref: str | None = None, text: str | None = None, confirm: 
         if await locator.count() == 0:
             raise AvitoError("Элемент не найден: страница изменилась, обновите snapshot")
         locator = locator.first
+        await _assert_not_sensitive(locator)
         label = await _label(locator) or (text or "")
         if RISKY.search(label) and not confirm:
             return _confirmation_needed(label)
@@ -202,15 +228,16 @@ async def avito_hover(ref: str) -> dict:
 
 @mcp.tool()
 async def avito_type(ref: str, text: str, submit: bool = False, clear: bool = True, confirm: bool = False) -> dict:
-    """Вводит текст в поле (ref из snapshot). submit=true нажимает Enter; в сообщениях это отправка — нужен confirm=true."""
+    """Вводит текст в обычное поле. submit=true всегда требует confirm=true; пароли и коды запрещены."""
     async with browser.lock:
         page = await browser.page()
         locator = _ref_locator(page, ref)
         if await locator.count() == 0:
             raise AvitoError("Поле не найдено: обновите snapshot")
         locator = locator.first
-        if submit and "messenger" in page.url and not confirm:
-            return _confirmation_needed("Отправить сообщение")
+        await _assert_not_sensitive(locator)
+        if submit and not confirm:
+            return _confirmation_needed("Отправить форму клавишей Enter")
         if clear:
             # fill() sets the whole value at once; masked inputs drop characters typed key by key
             await locator.fill(text)
@@ -236,6 +263,7 @@ async def avito_replace_text(ref: str, find: str, replace: str, drop_empty_line:
         locator = _ref_locator(page, ref)
         if await locator.count() == 0:
             raise AvitoError("Поле не найдено: обновите snapshot")
+        await _assert_not_sensitive(locator.first)
         is_rich = await locator.first.evaluate("e => e.isContentEditable")
         if is_rich:
             await locator.first.click(timeout=5000)  # the editor must own focus before it reads a selection
@@ -257,13 +285,11 @@ async def avito_replace_text(ref: str, find: str, replace: str, drop_empty_line:
 
 
 @mcp.tool()
-async def avito_upload(paths: list[str], ref: str | None = None) -> dict:
-    """Загружает фото с диска в поле выбора файлов формы (например, «Фотографии» при подаче объявления).
-    ref — поле input[file] из snapshot; без ref берётся первое такое поле на странице. Только jpg/jpeg/png/webp."""
-    files = [Path(x).expanduser() for x in paths]
-    for f in files:
-        if not f.is_file() or f.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
-            raise AvitoError(f"Не найдено или не фото: {f}")
+async def avito_upload(paths: list[str], ref: str | None = None, confirm: bool = False) -> dict:
+    """Загружает фото только из AVITO_MCP_UPLOAD_ROOTS и только с confirm=true."""
+    if not confirm:
+        return _confirmation_needed(f"Загрузить локальные фотографии: {len(paths)}")
+    files = validate_images(paths, list(config.upload_roots))
     async with browser.lock:
         page = await browser.page()
         locator = _ref_locator(page, ref) if ref else page.locator("input[type=file]")
@@ -276,11 +302,11 @@ async def avito_upload(paths: list[str], ref: str | None = None) -> dict:
 
 @mcp.tool()
 async def avito_press(key: str, confirm: bool = False) -> dict:
-    """Нажимает клавишу (Enter, Escape, Tab, ArrowDown, PageDown…). Enter в сообщениях — только с confirm=true."""
+    """Нажимает клавишу. Enter и комбинации с Enter всегда требуют confirm=true."""
     async with browser.lock:
         page = await browser.page()
-        if key.lower() == "enter" and "messenger" in page.url and not confirm:
-            return _confirmation_needed("Отправить сообщение (Enter)")
+        if "enter" in key.lower() and not confirm:
+            return _confirmation_needed("Отправить форму клавишей Enter")
         await page.keyboard.press(key)
         return await _after_action(page)
 
@@ -342,6 +368,7 @@ async def avito_wait_for_user(
                 "any": state["logged_in"] and not state["blocked"],
             }[reason]
             if ok:
+                browser.challenge_resolved_by_user()
                 return {"ready": True, **state}
             if time.monotonic() > deadline:
                 return {"ready": False, **state}
@@ -481,15 +508,9 @@ async def avito_my_items(path: str = "/profile") -> dict:
 def _download(urls: list[str], dest: Path, prefix: str) -> tuple[list[str], list[dict]]:
     saved, failed = [], []
     for i, url in enumerate(urls[:60], 1):
-        if not host_allowed(url, IMAGE_HOSTS):
-            failed.append({"url": url, "error": "не avito.st / ozone.ru / wbbasket.ru"})
-            continue
-        referer = next((r for h, r in IMAGE_REFERERS.items() if host_allowed(url, (h,))), "https://www.wildberries.ru/")
         target = dest / f"{prefix}{i:02d}.jpg"
         try:
-            req = urllib.request.Request(url, headers={"Referer": referer})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                target.write_bytes(r.read())
+            download_image(url, target)
             saved.append(str(target))
         except Exception as exc:
             failed.append({"url": url, "error": str(exc)})
@@ -539,9 +560,8 @@ async def avito_switch_profile(index: int) -> dict:
 
 @mcp.tool()
 async def avito_save_images(urls: list[str], dest_dir: str, prefix: str = "") -> dict:
-    """Скачивает фото объявлений и товаров (avito.st, ozone.ru, wbbasket.ru) в папку на диске — для разбора обложек и галерей."""
-    dest = Path(dest_dir).expanduser()
-    dest.mkdir(parents=True, exist_ok=True)
+    """Скачивает фото только в AVITO_MCP_DOWNLOAD_ROOT, без редиректов и перезаписи файлов."""
+    dest, prefix = download_destination(config.download_root, dest_dir, prefix)
     saved, failed = await asyncio.to_thread(_download, urls, dest, prefix)
     return {"saved": saved, "failed": failed}
 
@@ -553,6 +573,9 @@ async def avito_close_browser() -> dict:
     async with browser.lock:
         closed = await browser.close()
     return {"closed": closed}
+
+
+register_product_tools(mcp, browser, config, store, api)
 
 
 def main() -> None:

@@ -2,7 +2,13 @@
 
 import pytest
 
-from avito_mcp.browser import IMAGE_HOSTS, AvitoError, host_allowed, normalize_url, site_of
+from avito_mcp.browser import (
+    IMAGE_HOSTS,
+    AvitoError,
+    host_allowed,
+    normalize_url,
+    site_of,
+)
 from avito_mcp.server import RISKY, _section, _snapshot_line, _text_sections
 
 

@@ -17,7 +17,7 @@ PAGE_TEXT_JS = r"""
 SNAPSHOT_JS = r"""
 ({maxItems, viewportOnly}) => {
   const sel = [
-    'a[href]', 'button', 'input:not([type=hidden])', 'textarea', 'select', 'summary',
+    'a[href]', 'button', 'input:not([type=hidden]):not([type=password])', 'textarea', 'select', 'summary',
     '[role=button]', '[role=tab]', '[role=link]', '[role=checkbox]', '[role=radio]',
     '[role=menuitem]', '[role=option]', '[role=switch]', '[role=combobox]',
     '[contenteditable=""]', '[contenteditable=true]'
@@ -39,12 +39,16 @@ SNAPSHOT_JS = r"""
     const inView = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
     if (viewportOnly && !inView) continue;
     const img = el.querySelector('img[alt]');
-    let name = el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder
+    const sensitive = /pass|otp|sms|secret|token|парол|смс|код/i.test(
+      [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('data-marker')].join(' ')
+    );
+    let name = el.getAttribute('aria-label') || el.innerText || (sensitive ? '' : el.value) || el.placeholder
       || el.title || (img && img.alt) || '';
     name = name.replace(/\s+/g, ' ').trim().slice(0, 140);
     n++;
     const ref = refOf(el);
     const item = {ref, tag: el.tagName.toLowerCase()};
+    if (sensitive) item.sensitive = true;
     const role = el.getAttribute('role'); if (role) item.role = role;
     if (name) item.name = name;
     const href = el.getAttribute('href'); if (href) item.href = href.split('?')[0].slice(0, 200);
